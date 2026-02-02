@@ -1,0 +1,997 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+
+\geometry{margin=2.5cm}
+
+\lstset{
+    language=Python,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!60!black},
+    stringstyle=\color{red},
+    showstringspaces=false,
+    breaklines=true,
+    frame=single
+}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Définition}[section]
+\newtheorem{proposition}{Proposition}[section]
+\newtheorem{theorem}{Théorème}[section]
+\newtheorem{lemma}{Lemme}[section]
+\newtheorem{corollary}{Corollaire}[section]
+\newtheorem{remark}{Remarque}[section]
+\newtheorem{example}{Exemple}[section]
+
+\tcbuselibrary{theorems}
+\newtcbtheorem[number within=section]{demonstration}{Démonstration}{
+    colback=blue!5,
+    colframe=blue!35!black,
+    fonttitle=\bfseries
+}{demo}
+
+\title{\textbf{Pricing d'Autocall sur Taux d'Intérêt}\\[0.5em]
+\large Modélisation avec Hull-White 1 Facteur\\[0.3em]
+\normalsize Théorie, Démonstrations et Implémentation}
+\author{Documentation Technique Quantitative}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Ce document présente une analyse complète du pricing de produits autocallables sur taux d'intérêt en utilisant le modèle Hull-White à un facteur. Nous développons rigoureusement la théorie mathématique sous-jacente, incluant les démonstrations des résultats clés : solution de l'équation différentielle stochastique, distribution du taux court, formules de pricing des obligations zéro-coupon, et calibration du modèle à la courbe des taux observée. L'implémentation numérique par simulation Monte Carlo est détaillée avec les techniques de réduction de variance.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%==============================================================================
+\section{Introduction aux Produits Autocallables}
+%==============================================================================
+
+\subsection{Contexte et Motivations}
+
+Les produits structurés autocallables représentent une classe importante d'instruments dérivés, particulièrement populaires dans le marché de détail et la gestion de patrimoine. Leur attrait principal réside dans leur capacité à offrir des rendements potentiellement supérieurs aux produits de taux classiques, tout en incorporant des mécanismes de remboursement anticipé conditionnels.
+
+Dans le contexte des taux d'intérêt, les autocalls permettent aux investisseurs de prendre une exposition sur l'évolution de la courbe des taux (typiquement via des taux swap CMS) avec une structure de payoff non linéaire qui dépend du franchissement de certains seuils à des dates prédéfinies.
+
+\subsection{Définition Formelle}
+
+\begin{definition}[Produit Autocallable sur Taux]
+Un autocall sur taux est un produit dérivé défini par le tuple $\mathcal{A} = (N, \mathcal{T}, S, B_c, B_p, \{c_i\}, \phi)$ où :
+\begin{itemize}
+    \item $N > 0$ : le nominal du produit
+    \item $\mathcal{T} = \{T_1, T_2, \ldots, T_n\}$ avec $0 < T_1 < T_2 < \cdots < T_n$ : les dates d'observation
+    \item $S(t)$ : le processus du sous-jacent (typiquement un taux swap)
+    \item $B_c \in \mathbb{R}$ : la barrière de rappel (call barrier)
+    \item $B_p \in \mathbb{R}$ : la barrière de coupon (peut différer de $B_c$)
+    \item $\{c_i\}_{i=1}^n$ : les coupons conditionnels
+    \item $\phi : \mathbb{R} \to \mathbb{R}$ : la fonction de payoff terminal
+\end{itemize}
+\end{definition}
+
+\subsection{Mécanisme de l'Autocall}
+
+Le temps de rappel $\tau$ est défini comme le premier temps d'atteinte de la barrière :
+\begin{equation}
+\tau = \inf\{T_i \in \mathcal{T} : S(T_i) \geq B_c\} \wedge T_n
+\end{equation}
+où $a \wedge b = \min(a,b)$.
+
+\subsubsection{Flux Intermédiaires}
+
+À chaque date d'observation $T_i$ où le produit n'a pas encore été rappelé :
+\begin{itemize}
+    \item Si $S(T_i) \geq B_c$ : rappel avec paiement de $N(1 + C_i)$ où $C_i$ dépend de la structure
+    \item Si $S(T_i) < B_c$ mais $S(T_i) \geq B_p$ : paiement du coupon $c_i \cdot N$ (structure Phoenix)
+    \item Si $S(T_i) < B_p$ : pas de coupon (éventuellement mémorisé)
+\end{itemize}
+
+\subsubsection{Payoff à Maturité}
+
+Si le produit n'est jamais rappelé ($\tau = T_n$), le payoff final est :
+\begin{equation}
+\text{Payoff}(T_n) = N \cdot \phi(S(T_n))
+\end{equation}
+
+Pour une structure avec protection du capital :
+\begin{equation}
+\phi(s) = \begin{cases}
+1 + c_n & \text{si } s \geq B_p \\
+\max\left(\frac{s}{B_p}, \text{Floor}\right) & \text{si } s < B_p
+\end{cases}
+\end{equation}
+
+\subsection{Types de Structures Autocallables}
+
+\subsubsection{Autocall Vanille}
+
+Structure la plus simple où le coupon n'est payé qu'au moment du rappel :
+\begin{equation}
+\text{Payoff}(\tau) = N \cdot \left(1 + \sum_{i=1}^{k(\tau)} c_i\right)
+\end{equation}
+où $k(\tau) = \max\{i : T_i \leq \tau\}$.
+
+\subsubsection{Autocall Phoenix}
+
+Les coupons sont détachés indépendamment à chaque période si la condition de coupon est vérifiée :
+\begin{equation}
+\text{Coupon}(T_i) = c_i \cdot N \cdot \mathbf{1}_{\{S(T_i) \geq B_p, \tau > T_i\}}
+\end{equation}
+
+\subsubsection{Autocall Phoenix avec Mémoire}
+
+Les coupons non payés sont accumulés et payés dès que la condition est de nouveau satisfaite :
+\begin{equation}
+\text{Coupon}(T_i) = N \cdot \mathbf{1}_{\{S(T_i) \geq B_p, \tau > T_i\}} \sum_{j=1}^{i} c_j \cdot \mathbf{1}_{\{S(T_k) < B_p, \forall k < j\}}
+\end{equation}
+
+%==============================================================================
+\section{Fondements Mathématiques des Taux d'Intérêt}
+%==============================================================================
+
+\subsection{Espace de Probabilité et Filtration}
+
+Nous travaillons sur un espace de probabilité filtré $(\Omega, \mathcal{F}, \{\mathcal{F}_t\}_{t \geq 0}, \mathbb{P})$ satisfaisant les conditions habituelles (complétude et continuité à droite). La filtration $\{\mathcal{F}_t\}$ représente l'information disponible au temps $t$.
+
+\begin{definition}[Mesure Risque-Neutre]
+Une mesure de probabilité $\mathbb{Q}$ équivalente à $\mathbb{P}$ est dite risque-neutre si, pour tout actif négociable $X$, le processus actualisé $\tilde{X}_t = \frac{X_t}{B_t}$ est une $\mathbb{Q}$-martingale, où $B_t = \exp\left(\int_0^t r_s \, ds\right)$ est le compte d'épargne.
+\end{definition}
+
+\subsection{Le Taux Court Instantané}
+
+\begin{definition}[Taux Court]
+Le taux court instantané $r(t)$ est le taux d'intérêt pour un prêt sur une période infinitésimale $[t, t+dt]$. C'est un processus stochastique adapté à la filtration $\{\mathcal{F}_t\}$.
+\end{definition}
+
+Le compte d'épargne (money market account) est défini par :
+\begin{equation}
+B(t) = \exp\left(\int_0^t r(s) \, ds\right)
+\end{equation}
+
+\subsection{Obligations Zéro-Coupon}
+
+\begin{definition}[Prix d'une Obligation Zéro-Coupon]
+Le prix à l'instant $t$ d'une obligation zéro-coupon de maturité $T$ et de nominal 1 est :
+\begin{equation}
+P(t,T) = \mathbb{E}^{\mathbb{Q}}\left[\exp\left(-\int_t^T r(s) \, ds\right) \Big| \mathcal{F}_t\right]
+\end{equation}
+\end{definition}
+
+\begin{proposition}[Propriétés Fondamentales]
+Les prix zéro-coupon satisfont :
+\begin{enumerate}
+    \item $P(T,T) = 1$ pour tout $T$
+    \item $P(t,T) > 0$ pour tout $t \leq T$
+    \item $t \mapsto P(t,T)$ est un processus adapté
+    \item Sous régularité, $T \mapsto P(t,T)$ est décroissante
+\end{enumerate}
+\end{proposition}
+
+\subsection{Taux Forward et Courbe des Taux}
+
+\begin{definition}[Taux Forward Instantané]
+Le taux forward instantané pour la date $T$, vu depuis $t$, est :
+\begin{equation}
+f(t,T) = -\frac{\partial \ln P(t,T)}{\partial T}
+\end{equation}
+\end{definition}
+
+\begin{proposition}[Reconstruction du Prix ZC]
+Le prix zéro-coupon peut être reconstruit à partir des taux forward :
+\begin{equation}
+P(t,T) = \exp\left(-\int_t^T f(t,u) \, du\right)
+\end{equation}
+\end{proposition}
+
+\begin{demonstration}{Reconstruction du prix ZC}{zc-forward}
+Par définition de $f(t,T)$ :
+\[
+f(t,T) = -\frac{\partial \ln P(t,T)}{\partial T}
+\]
+En intégrant de $t$ à $T$ :
+\[
+\int_t^T f(t,u) \, du = -\int_t^T \frac{\partial \ln P(t,u)}{\partial u} \, du = -[\ln P(t,u)]_t^T = -\ln P(t,T) + \ln P(t,t)
+\]
+Comme $P(t,t) = 1$, on a $\ln P(t,t) = 0$, donc :
+\[
+\int_t^T f(t,u) \, du = -\ln P(t,T)
+\]
+D'où $P(t,T) = \exp\left(-\int_t^T f(t,u) \, du\right)$.
+\end{demonstration}
+
+\begin{definition}[Taux Zéro-Coupon Continûment Composé]
+Le taux zéro-coupon (ou yield) pour la maturité $T$ est :
+\begin{equation}
+y(t,T) = -\frac{\ln P(t,T)}{T-t}
+\end{equation}
+\end{definition}
+
+\begin{remark}
+On a la relation $y(t,T) = \frac{1}{T-t}\int_t^T f(t,u) \, du$, c'est-à-dire que le taux zéro-coupon est la moyenne des taux forward sur $[t,T]$.
+\end{remark}
+
+\subsection{Taux Swap (CMS)}
+
+\begin{definition}[Taux Swap]
+Le taux swap de maturité $\tau$ ans, observé en $t$, avec paiements aux dates $\{T_1, \ldots, T_n\}$ où $T_n = t + \tau$, est défini par :
+\begin{equation}
+S_\tau(t) = \frac{P(t,t) - P(t,t+\tau)}{\sum_{i=1}^{n} \delta_i \cdot P(t,T_i)}
+\end{equation}
+où $\delta_i = T_i - T_{i-1}$ est la fraction d'année (day count fraction).
+\end{definition}
+
+\begin{proposition}[Interprétation du Taux Swap]
+Le taux swap $S_\tau(t)$ est le taux fixe qui rend la valeur d'un swap de taux (échange fixe contre variable) égale à zéro à l'instant $t$.
+\end{proposition}
+
+\begin{demonstration}{Valeur d'un swap}{swap-value}
+Considérons un swap payeur de fixe. La jambe variable a pour valeur en $t$ :
+\[
+V_{\text{float}}(t) = P(t,t) - P(t,t+\tau) = 1 - P(t,t+\tau)
+\]
+(ceci découle du fait qu'un floating rate bond se price au pair à chaque date de fixing).
+
+La jambe fixe a pour valeur :
+\[
+V_{\text{fix}}(t) = K \sum_{i=1}^{n} \delta_i \cdot P(t,T_i)
+\]
+où $K$ est le taux fixe.
+
+Le swap a valeur nulle quand $V_{\text{float}}(t) = V_{\text{fix}}(t)$, soit :
+\[
+K = \frac{1 - P(t,t+\tau)}{\sum_{i=1}^{n} \delta_i \cdot P(t,T_i)} = S_\tau(t)
+\]
+\end{demonstration}
+
+%==============================================================================
+\section{Le Modèle Hull-White à Un Facteur}
+%==============================================================================
+
+\subsection{Présentation et Motivation}
+
+Le modèle Hull-White (1990) est une extension du modèle de Vasicek (1977) qui permet un ajustement exact à la structure par terme des taux d'intérêt observée sur le marché.
+
+\begin{definition}[Dynamique Hull-White 1 Facteur]
+Sous la mesure risque-neutre $\mathbb{Q}$, le taux court $r(t)$ suit l'équation différentielle stochastique :
+\begin{equation}
+dr(t) = \left[\theta(t) - a \cdot r(t)\right]dt + \sigma \, dW(t)
+\end{equation}
+où :
+\begin{itemize}
+    \item $a > 0$ : paramètre de retour à la moyenne (mean reversion speed)
+    \item $\sigma > 0$ : volatilité instantanée du taux court
+    \item $\theta(t)$ : fonction déterministe du temps
+    \item $W(t)$ : mouvement brownien standard sous $\mathbb{Q}$
+\end{itemize}
+\end{definition}
+
+\begin{remark}[Comparaison avec Vasicek]
+Dans le modèle de Vasicek, $\theta(t) = a \cdot b$ est constant, où $b$ est le niveau de long terme. Hull-White généralise en rendant $\theta$ dépendant du temps, ce qui permet de fitter exactement la courbe initiale.
+\end{remark}
+
+\subsection{Résolution de l'EDS}
+
+\begin{theorem}[Solution Explicite]
+L'équation différentielle stochastique de Hull-White admet la solution explicite :
+\begin{equation}
+r(t) = r(s) e^{-a(t-s)} + \int_s^t \theta(u) e^{-a(t-u)} \, du + \sigma \int_s^t e^{-a(t-u)} \, dW(u)
+\end{equation}
+pour tout $0 \leq s \leq t$.
+\end{theorem}
+
+\begin{demonstration}{Solution de l'EDS Hull-White}{hw-solution}
+Nous utilisons la technique de variation de la constante. Posons $X(t) = r(t) e^{at}$. Par la formule d'Itô :
+\begin{align}
+dX(t) &= d(r(t) e^{at}) \\
+&= e^{at} dr(t) + a e^{at} r(t) dt \quad \text{(pas de terme en } (dr)^2 \text{ car } dr \text{ a un terme en } dt\text{)}
+\end{align}
+
+En substituant $dr(t) = [\theta(t) - ar(t)]dt + \sigma dW(t)$ :
+\begin{align}
+dX(t) &= e^{at}[\theta(t) - ar(t)]dt + e^{at}\sigma dW(t) + ae^{at}r(t)dt \\
+&= e^{at}\theta(t)dt - ae^{at}r(t)dt + ae^{at}r(t)dt + \sigma e^{at}dW(t) \\
+&= e^{at}\theta(t)dt + \sigma e^{at}dW(t)
+\end{align}
+
+En intégrant de $s$ à $t$ :
+\[
+X(t) - X(s) = \int_s^t e^{au}\theta(u)du + \sigma \int_s^t e^{au}dW(u)
+\]
+
+Soit :
+\[
+r(t)e^{at} - r(s)e^{as} = \int_s^t e^{au}\theta(u)du + \sigma \int_s^t e^{au}dW(u)
+\]
+
+En divisant par $e^{at}$ :
+\[
+r(t) = r(s)e^{-a(t-s)} + \int_s^t \theta(u)e^{-a(t-u)}du + \sigma \int_s^t e^{-a(t-u)}dW(u)
+\]
+\end{demonstration}
+
+\subsection{Distribution du Taux Court}
+
+\begin{theorem}[Loi de $r(t)$]
+Conditionnellement à $\mathcal{F}_s$, le taux court $r(t)$ suit une loi normale :
+\begin{equation}
+r(t) | \mathcal{F}_s \sim \mathcal{N}\left(\mu(s,t), V(s,t)\right)
+\end{equation}
+avec :
+\begin{align}
+\mu(s,t) &= r(s) e^{-a(t-s)} + \int_s^t \theta(u) e^{-a(t-u)} \, du \\
+V(s,t) &= \frac{\sigma^2}{2a}\left(1 - e^{-2a(t-s)}\right)
+\end{align}
+\end{theorem}
+
+\begin{demonstration}{Distribution gaussienne de $r(t)$}{gaussian-r}
+De la solution explicite :
+\[
+r(t) = \underbrace{r(s) e^{-a(t-s)} + \int_s^t \theta(u) e^{-a(t-u)} du}_{\text{partie déterministe}} + \underbrace{\sigma \int_s^t e^{-a(t-u)} dW(u)}_{\text{partie stochastique}}
+\]
+
+La partie déterministe donne l'espérance conditionnelle :
+\[
+\mathbb{E}[r(t)|\mathcal{F}_s] = r(s) e^{-a(t-s)} + \int_s^t \theta(u) e^{-a(t-u)} du = \mu(s,t)
+\]
+
+Pour la variance, l'intégrale stochastique $I = \sigma \int_s^t e^{-a(t-u)} dW(u)$ est gaussienne centrée (propriété des intégrales d'Itô de fonctions déterministes). Sa variance est donnée par l'isométrie d'Itô :
+\begin{align}
+\text{Var}(I) &= \mathbb{E}[I^2] = \sigma^2 \mathbb{E}\left[\left(\int_s^t e^{-a(t-u)} dW(u)\right)^2\right] \\
+&= \sigma^2 \int_s^t e^{-2a(t-u)} du \quad \text{(isométrie d'Itô)}
+\end{align}
+
+Calculons cette intégrale :
+\begin{align}
+\int_s^t e^{-2a(t-u)} du &= \left[-\frac{1}{-2a} e^{-2a(t-u)}\right]_s^t \\
+&= \frac{1}{2a}\left[e^{-2a(t-u)}\right]_s^t \\
+&= \frac{1}{2a}\left(e^0 - e^{-2a(t-s)}\right) \\
+&= \frac{1}{2a}\left(1 - e^{-2a(t-s)}\right)
+\end{align}
+
+Donc :
+\[
+V(s,t) = \text{Var}[r(t)|\mathcal{F}_s] = \frac{\sigma^2}{2a}\left(1 - e^{-2a(t-s)}\right)
+\]
+\end{demonstration}
+
+\begin{corollary}[Variance Asymptotique]
+Quand $t-s \to \infty$, la variance converge vers :
+\begin{equation}
+V_\infty = \lim_{t-s \to \infty} V(s,t) = \frac{\sigma^2}{2a}
+\end{equation}
+\end{corollary}
+
+\begin{remark}
+Cette propriété montre que le paramètre $a$ contrôle non seulement la vitesse de retour à la moyenne mais aussi l'amplitude des fluctuations du taux. Un $a$ grand implique un retour rapide et une variance asymptotique faible.
+\end{remark}
+
+\subsection{Structure de Covariance}
+
+\begin{proposition}[Covariance des Taux]
+Pour $0 \leq s \leq t$ :
+\begin{equation}
+\text{Cov}[r(s), r(t)] = \frac{\sigma^2}{2a} e^{-a(t-s)} \left(1 - e^{-2as}\right)
+\end{equation}
+\end{proposition}
+
+\begin{demonstration}{Covariance}{covariance}
+On a :
+\begin{align}
+r(s) &= r(0)e^{-as} + \int_0^s \theta(u)e^{-a(s-u)}du + \sigma\int_0^s e^{-a(s-u)}dW(u) \\
+r(t) &= r(0)e^{-at} + \int_0^t \theta(u)e^{-a(t-u)}du + \sigma\int_0^t e^{-a(t-u)}dW(u)
+\end{align}
+
+Les termes déterministes n'interviennent pas dans la covariance. Posons :
+\begin{align}
+I_s &= \sigma\int_0^s e^{-a(s-u)}dW(u) \\
+I_t &= \sigma\int_0^t e^{-a(t-u)}dW(u)
+\end{align}
+
+Alors :
+\begin{align}
+\text{Cov}(r(s), r(t)) &= \text{Cov}(I_s, I_t) = \mathbb{E}[I_s \cdot I_t]
+\end{align}
+
+En utilisant la propriété d'isométrie généralisée pour les intégrales d'Itô :
+\begin{align}
+\mathbb{E}[I_s \cdot I_t] &= \sigma^2 \int_0^{\min(s,t)} e^{-a(s-u)} e^{-a(t-u)} du \\
+&= \sigma^2 \int_0^s e^{-a(s+t-2u)} du \\
+&= \sigma^2 e^{-a(s+t)} \int_0^s e^{2au} du \\
+&= \sigma^2 e^{-a(s+t)} \cdot \frac{e^{2as} - 1}{2a} \\
+&= \frac{\sigma^2}{2a} e^{-a(t-s)} (1 - e^{-2as})
+\end{align}
+\end{demonstration}
+
+%==============================================================================
+\section{Calibration à la Courbe des Taux}
+%==============================================================================
+
+\subsection{Objectif de la Calibration}
+
+L'objectif est de déterminer $\theta(t)$ tel que les prix théoriques des obligations zéro-coupon coïncident avec les prix de marché :
+\begin{equation}
+P^{\text{modèle}}(0,T) = P^{\text{marché}}(0,T) \quad \forall T > 0
+\end{equation}
+
+\subsection{Formule de Calibration}
+
+\begin{theorem}[Calibration de $\theta(t)$]
+Pour que le modèle Hull-White reproduise exactement la courbe des taux initiale, la fonction $\theta(t)$ doit satisfaire :
+\begin{equation}
+\theta(t) = \frac{\partial f^M(0,t)}{\partial t} + a \cdot f^M(0,t) + \frac{\sigma^2}{2a}\left(1 - e^{-2at}\right)
+\end{equation}
+où $f^M(0,t)$ est le taux forward instantané de marché en $t=0$ pour la date $t$.
+\end{theorem}
+
+\begin{demonstration}{Formule de calibration}{calibration}
+Pour établir cette formule, nous allons :
+\begin{enumerate}
+    \item Calculer $P(0,T)$ dans le modèle HW
+    \item Identifier les conditions pour matcher le marché
+\end{enumerate}
+
+\textbf{Étape 1 : Intégrale du taux court}
+
+De la solution avec $s=0$ :
+\[
+r(t) = r(0)e^{-at} + \int_0^t \theta(u)e^{-a(t-u)}du + \sigma\int_0^t e^{-a(t-u)}dW(u)
+\]
+
+Intégrons de $0$ à $T$ :
+\[
+\int_0^T r(t)dt = r(0)\int_0^T e^{-at}dt + \int_0^T\int_0^t \theta(u)e^{-a(t-u)}du\,dt + \sigma\int_0^T\int_0^t e^{-a(t-u)}dW(u)\,dt
+\]
+
+\textbf{Terme 1 :} $r(0)\int_0^T e^{-at}dt = r(0)\frac{1-e^{-aT}}{a} = r(0)B(0,T)$
+
+où $B(0,T) = \frac{1-e^{-aT}}{a}$.
+
+\textbf{Terme 2 :} Par Fubini :
+\[
+\int_0^T\int_0^t \theta(u)e^{-a(t-u)}du\,dt = \int_0^T \theta(u)\int_u^T e^{-a(t-u)}dt\,du = \int_0^T \theta(u)\frac{1-e^{-a(T-u)}}{a}du
+\]
+
+\textbf{Terme 3 :} Par Fubini stochastique :
+\[
+\sigma\int_0^T\int_0^t e^{-a(t-u)}dW(u)\,dt = \sigma\int_0^T \int_u^T e^{-a(t-u)}dt\,dW(u) = \sigma\int_0^T \frac{1-e^{-a(T-u)}}{a}dW(u)
+\]
+
+Donc :
+\[
+\int_0^T r(t)dt = r(0)B(0,T) + \int_0^T \theta(u)B(u,T)du + \sigma\int_0^T B(u,T)dW(u)
+\]
+
+où $B(u,T) = \frac{1-e^{-a(T-u)}}{a}$.
+
+\textbf{Étape 2 : Prix du zéro-coupon}
+
+Le terme stochastique $\int_0^T B(u,T)dW(u)$ est gaussien centré de variance :
+\[
+v(T) = \int_0^T B(u,T)^2 du
+\]
+
+Donc $\int_0^T r(t)dt$ est gaussienne d'espérance :
+\[
+m(T) = r(0)B(0,T) + \int_0^T \theta(u)B(u,T)du
+\]
+
+Le prix ZC est :
+\begin{align}
+P(0,T) &= \mathbb{E}\left[e^{-\int_0^T r(t)dt}\right] \\
+&= \exp\left(-m(T) + \frac{\sigma^2}{2}v(T)\right)
+\end{align}
+
+\textbf{Étape 3 : Condition de calibration}
+
+Pour reproduire le marché, on doit avoir $P(0,T) = P^M(0,T)$, soit :
+\[
+-m(T) + \frac{\sigma^2}{2}v(T) = \ln P^M(0,T) = -\int_0^T f^M(0,u)du
+\]
+
+En dérivant par rapport à $T$ et après simplifications (calcul technique omis), on obtient la formule de $\theta(t)$.
+\end{demonstration}
+
+\subsection{Fonction $\alpha(t)$}
+
+Il est pratique d'introduire la fonction :
+\begin{equation}
+\alpha(t) = f^M(0,t) + \frac{\sigma^2}{2a^2}\left(1 - e^{-at}\right)^2
+\end{equation}
+
+\begin{proposition}
+Avec cette définition, on peut écrire :
+\begin{equation}
+\theta(t) = \frac{\partial \alpha(t)}{\partial t} + a \cdot \alpha(t)
+\end{equation}
+et la dynamique de $r(t)$ peut être réécrite comme :
+\begin{equation}
+r(t) = x(t) + \alpha(t)
+\end{equation}
+où $x(t)$ suit :
+\begin{equation}
+dx(t) = -a \cdot x(t) \, dt + \sigma \, dW(t), \quad x(0) = r(0) - \alpha(0)
+\end{equation}
+\end{proposition}
+
+Cette décomposition est utile car $x(t)$ suit un processus d'Ornstein-Uhlenbeck standard (sans drift dépendant du temps).
+
+%==============================================================================
+\section{Pricing des Obligations Zéro-Coupon}
+%==============================================================================
+
+\subsection{Formule Affine}
+
+\begin{theorem}[Prix des Zéro-Coupons dans HW1F]
+Dans le modèle Hull-White, le prix d'une obligation zéro-coupon a une forme affine en $r(t)$ :
+\begin{equation}
+P(t,T) = A(t,T) \cdot \exp\left(-B(t,T) \cdot r(t)\right)
+\end{equation}
+avec :
+\begin{align}
+B(t,T) &= \frac{1 - e^{-a(T-t)}}{a} \\
+A(t,T) &= \frac{P^M(0,T)}{P^M(0,t)} \exp\left(B(t,T) \cdot f^M(0,t) - \frac{\sigma^2}{4a} B(t,T)^2 \left(1 - e^{-2at}\right)\right)
+\end{align}
+\end{theorem}
+
+\begin{demonstration}{Formule du prix ZC}{zc-price}
+\textbf{Méthode 1 : Par calcul direct}
+
+On doit calculer :
+\[
+P(t,T) = \mathbb{E}^{\mathbb{Q}}\left[\exp\left(-\int_t^T r(s)ds\right)\Big|\mathcal{F}_t\right]
+\]
+
+En utilisant la décomposition $r(s) = x(s) + \alpha(s)$ :
+\[
+\int_t^T r(s)ds = \int_t^T x(s)ds + \int_t^T \alpha(s)ds
+\]
+
+Le terme $\int_t^T \alpha(s)ds$ est déterministe connu en $t$.
+
+Pour $x(s)$ avec $s \geq t$, partant de $x(t)$ :
+\[
+x(s) = x(t)e^{-a(s-t)} + \sigma\int_t^s e^{-a(s-u)}dW(u)
+\]
+
+Donc :
+\[
+\int_t^T x(s)ds = x(t)\int_t^T e^{-a(s-t)}ds + \sigma\int_t^T\int_t^s e^{-a(s-u)}dW(u)\,ds
+\]
+
+Le premier terme donne $x(t) \cdot B(t,T)$.
+
+Le second terme, par Fubini stochastique, donne :
+\[
+\sigma\int_t^T B(u,T)dW(u)
+\]
+
+qui est gaussien centré de variance $\sigma^2 \int_t^T B(u,T)^2 du$.
+
+Comme $r(t) = x(t) + \alpha(t)$, on a $x(t) = r(t) - \alpha(t)$.
+
+En regroupant et en utilisant la propriété de l'espérance de l'exponentielle d'une gaussienne, on obtient la forme affine annoncée.
+
+\textbf{Méthode 2 : Par EDP de pricing (Feynman-Kac)}
+
+Le prix $P(t,T)$ satisfait l'EDP :
+\[
+\frac{\partial P}{\partial t} + [\theta(t) - ar]\frac{\partial P}{\partial r} + \frac{\sigma^2}{2}\frac{\partial^2 P}{\partial r^2} = rP
+\]
+avec condition terminale $P(T,T) = 1$.
+
+On pose l'ansatz $P(t,T) = A(t,T)e^{-B(t,T)r}$ et on identifie les EDO pour $A$ et $B$. On vérifie que $B$ satisfait :
+\[
+\frac{\partial B}{\partial t} = aB - 1, \quad B(T,T) = 0
+\]
+dont la solution est $B(t,T) = \frac{1-e^{-a(T-t)}}{a}$.
+\end{demonstration}
+
+\subsection{Propriétés de la Fonction $B(t,T)$}
+
+\begin{proposition}
+La fonction $B(t,T)$ satisfait :
+\begin{enumerate}
+    \item $B(T,T) = 0$
+    \item $\lim_{T \to \infty} B(t,T) = \frac{1}{a}$
+    \item $\frac{\partial B}{\partial T} = e^{-a(T-t)} > 0$
+    \item $B(t,T) \approx T-t$ pour $a(T-t) \ll 1$
+\end{enumerate}
+\end{proposition}
+
+%==============================================================================
+\section{Options sur Obligations Zéro-Coupon}
+%==============================================================================
+
+\subsection{Formule de Black-Scholes Modifiée}
+
+\begin{theorem}[Prix d'un Call sur ZC]
+Le prix à l'instant $t=0$ d'un call européen de strike $K$ et maturité $T$ sur un zéro-coupon de maturité $S > T$ est :
+\begin{equation}
+C(0) = P(0,S) \cdot N(h) - K \cdot P(0,T) \cdot N(h - \sigma_P)
+\end{equation}
+où :
+\begin{align}
+\sigma_P &= \sigma \cdot B(T,S) \sqrt{\frac{1 - e^{-2aT}}{2a}} \\
+h &= \frac{1}{\sigma_P} \ln\frac{P(0,S)}{P(0,T) \cdot K} + \frac{\sigma_P}{2}
+\end{align}
+et $N(\cdot)$ est la fonction de répartition de la loi normale standard.
+\end{theorem}
+
+\begin{demonstration}{Prix du call sur ZC}{call-zc}
+Sous la mesure $T$-forward $\mathbb{Q}^T$, le prix forward du ZC de maturité $S$ est une martingale :
+\[
+F_T(t,S) = \frac{P(t,S)}{P(t,T)}
+\]
+
+Dans le modèle HW, ce processus suit une dynamique log-normale. En effet :
+\[
+\frac{P(t,S)}{P(t,T)} = \frac{A(t,S)}{A(t,T)} \exp\left(-(B(t,S) - B(t,T))r(t)\right)
+\]
+
+Soit $\tilde{B} = B(t,S) - B(t,T)$. Sous $\mathbb{Q}^T$, on peut montrer que :
+\[
+d\ln F_T = -\frac{1}{2}\sigma^2 \tilde{B}^2 dt + \sigma \tilde{B} dW^T(t)
+\]
+
+où $W^T$ est un brownien sous $\mathbb{Q}^T$.
+
+La variance totale sur $[0,T]$ est :
+\[
+\sigma_P^2 = \sigma^2 \int_0^T (B(t,S) - B(t,T))^2 dt
+\]
+
+Après calcul, en utilisant $B(t,S) - B(t,T) = B(T,S)e^{-a(T-t)}$ :
+\[
+\sigma_P^2 = \sigma^2 B(T,S)^2 \int_0^T e^{-2a(T-t)} dt = \sigma^2 B(T,S)^2 \frac{1-e^{-2aT}}{2a}
+\]
+
+Le prix du call s'obtient alors par la formule de Black :
+\[
+C = P(0,T) \cdot \mathbb{E}^{\mathbb{Q}^T}\left[\left(F_T(T,S) - K\right)^+\right]
+\]
+qui donne la formule annoncée.
+\end{demonstration}
+
+\subsection{Caps et Floors}
+
+Un caplet sur le taux LIBOR entre $T$ et $T+\delta$ de strike $K$ peut être vu comme un put sur un zéro-coupon :
+\begin{equation}
+\text{Caplet} = (1 + K\delta) \cdot \text{Put}\left(T, T+\delta, \frac{1}{1+K\delta}\right)
+\end{equation}
+
+Cette relation permet d'utiliser les formules analytiques de Hull-White pour pricer les caps.
+
+%==============================================================================
+\section{Pricing de l'Autocall par Monte Carlo}
+%==============================================================================
+
+\subsection{Formulation du Problème}
+
+Le prix de l'autocall à $t=0$ est :
+\begin{equation}
+V_0 = \mathbb{E}^{\mathbb{Q}}\left[\sum_{i=1}^{n} \mathbf{1}_{\{\tau = T_i\}} \cdot D(0,T_i) \cdot \text{Payoff}(T_i)\right]
+\end{equation}
+où :
+\begin{itemize}
+    \item $\tau = \min\{T_i : S(T_i) \geq B_c\} \wedge T_n$ est le temps de rappel
+    \item $D(0,t) = \exp\left(-\int_0^t r(s)\,ds\right)$ est le facteur d'actualisation stochastique
+    \item $\text{Payoff}(T_i)$ dépend de la structure (nominal + coupons)
+\end{itemize}
+
+\subsection{Schéma de Simulation Exact}
+
+\begin{proposition}[Simulation Exacte de $r(t)$]
+Pour simuler $r(t_{i+1})$ à partir de $r(t_i)$ avec $\Delta t = t_{i+1} - t_i$ :
+\begin{equation}
+r(t_{i+1}) = r(t_i) e^{-a\Delta t} + \alpha(t_{i+1}) - \alpha(t_i) e^{-a\Delta t} + \sigma \sqrt{\frac{1-e^{-2a\Delta t}}{2a}} \cdot Z_i
+\end{equation}
+où $Z_i \sim \mathcal{N}(0,1)$ i.i.d.
+\end{proposition}
+
+\begin{demonstration}{Schéma exact}{exact-scheme}
+De la solution :
+\[
+r(t_{i+1}) = r(t_i)e^{-a\Delta t} + \int_{t_i}^{t_{i+1}} \theta(u)e^{-a(t_{i+1}-u)}du + \sigma\int_{t_i}^{t_{i+1}} e^{-a(t_{i+1}-u)}dW(u)
+\]
+
+Le terme intégral déterministe peut être réécrit en utilisant la relation $r = x + \alpha$ :
+\[
+\int_{t_i}^{t_{i+1}} \theta(u)e^{-a(t_{i+1}-u)}du = \alpha(t_{i+1}) - \alpha(t_i)e^{-a\Delta t}
+\]
+
+Le terme stochastique est gaussien centré de variance $\frac{\sigma^2}{2a}(1-e^{-2a\Delta t})$.
+
+Donc la simulation exacte est :
+\[
+r(t_{i+1}) = r(t_i)e^{-a\Delta t} + \alpha(t_{i+1}) - \alpha(t_i)e^{-a\Delta t} + \sigma\sqrt{\frac{1-e^{-2a\Delta t}}{2a}} Z_i
+\]
+\end{demonstration}
+
+\subsection{Calcul du Facteur d'Actualisation}
+
+Le facteur d'actualisation le long d'un chemin est :
+\begin{equation}
+D(0,T) = \exp\left(-\int_0^T r(s)\,ds\right)
+\end{equation}
+
+Numériquement, on utilise la règle des trapèzes :
+\begin{equation}
+\int_0^T r(s)\,ds \approx \sum_{i=0}^{n-1} \frac{r(t_i) + r(t_{i+1})}{2} \cdot (t_{i+1} - t_i)
+\end{equation}
+
+\subsection{Algorithme Complet}
+
+\begin{algorithm}[H]
+\caption{Pricing Monte Carlo de l'Autocall}
+\begin{algorithmic}[1]
+\Require Modèle HW$(a, \sigma, \text{courbe})$, Produit$(\mathcal{T}, B_c, B_p, \{c_i\})$, $N_{\text{sim}}$
+\Ensure Prix $V_0$, erreur standard $\text{SE}$
+
+\State Construire la grille de temps incluant les dates d'observation
+\State $r_0 \gets f^M(0, \epsilon)$ \Comment{Taux court initial}
+\State $\text{Payoffs} \gets []$
+
+\For{$k = 1$ to $N_{\text{sim}}$}
+    \State Simuler $(r(t_1), \ldots, r(t_n))$ par le schéma exact
+    \State $\text{called} \gets \text{False}$
+    \State $\text{integral} \gets 0$ \Comment{Pour le facteur d'actualisation}
+    
+    \For{$i = 1$ to $|\mathcal{T}|$}
+        \State Mettre à jour $\text{integral}$ par trapèzes
+        \State Calculer $S(T_i)$ (taux swap) via les formules ZC
+        
+        \If{$S(T_i) \geq B_c$ \textbf{and not} called}
+            \State $D_i \gets \exp(-\text{integral})$
+            \State $\text{payoff}_k \gets D_i \cdot (N + \text{coupons accumulés})$
+            \State $\text{called} \gets \text{True}$
+            \State \textbf{break}
+        \EndIf
+    \EndFor
+    
+    \If{\textbf{not} called}
+        \State $D_n \gets \exp(-\text{integral})$
+        \State $\text{payoff}_k \gets D_n \cdot \phi(S(T_n))$
+    \EndIf
+    
+    \State $\text{Payoffs}.\text{append}(\text{payoff}_k)$
+\EndFor
+
+\State $V_0 \gets \text{mean}(\text{Payoffs})$
+\State $\text{SE} \gets \text{std}(\text{Payoffs}) / \sqrt{N_{\text{sim}}}$
+
+\Return $V_0$, SE
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Techniques de Réduction de Variance}
+
+\subsubsection{Variables Antithétiques}
+
+Pour chaque chemin généré avec les innovations $(Z_1, \ldots, Z_n)$, on génère également le chemin antithétique avec $(-Z_1, \ldots, -Z_n)$.
+
+\begin{proposition}
+L'estimateur par variables antithétiques :
+\begin{equation}
+\hat{V} = \frac{1}{2N}\sum_{k=1}^{N}\left(\text{Payoff}_k^{(+)} + \text{Payoff}_k^{(-)}\right)
+\end{equation}
+a une variance :
+\begin{equation}
+\text{Var}(\hat{V}) = \frac{1}{2N}\left(\text{Var}(P) + \text{Cov}(P^{(+)}, P^{(-)})\right)
+\end{equation}
+Si la fonction de payoff est monotone en les innovations, la covariance est négative et la variance est réduite.
+\end{proposition}
+
+\subsubsection{Variables de Contrôle}
+
+On peut utiliser le prix analytique d'un zéro-coupon comme variable de contrôle :
+\begin{equation}
+\hat{V}_{\text{CV}} = \hat{V} - \beta \left(\hat{P}(0,T) - P^{\text{analytique}}(0,T)\right)
+\end{equation}
+où $\beta$ est choisi pour minimiser la variance.
+
+%==============================================================================
+\section{Sensibilités (Greeks)}
+%==============================================================================
+
+\subsection{Définitions}
+
+\begin{definition}[Greeks de l'Autocall]
+\begin{align}
+\text{Delta (DV01)} &= \frac{\partial V}{\partial r_0} \approx \frac{V(r_0 + \Delta r) - V(r_0 - \Delta r)}{2\Delta r} \\
+\text{Gamma} &= \frac{\partial^2 V}{\partial r_0^2} \approx \frac{V(r_0 + \Delta r) - 2V(r_0) + V(r_0 - \Delta r)}{(\Delta r)^2} \\
+\text{Vega} &= \frac{\partial V}{\partial \sigma} \approx \frac{V(\sigma + \Delta\sigma) - V(\sigma - \Delta\sigma)}{2\Delta\sigma} \\
+\text{Kappa} &= \frac{\partial V}{\partial a} \approx \frac{V(a + \Delta a) - V(a - \Delta a)}{2\Delta a}
+\end{align}
+\end{definition}
+
+\subsection{Méthode Pathwise}
+
+Pour les payoffs différentiables, la dérivée pathwise est :
+\begin{equation}
+\frac{\partial V}{\partial \theta} = \mathbb{E}\left[\frac{\partial}{\partial \theta}\left(D(0,\tau) \cdot \text{Payoff}(\tau)\right)\right]
+\end{equation}
+
+Cette méthode nécessite de propager les sensibilités le long des chemins, ce qui peut être complexe pour les autocalls à cause des discontinuités aux barrières.
+
+\subsection{Likelihood Ratio Method}
+
+Pour contourner les discontinuités :
+\begin{equation}
+\frac{\partial V}{\partial \theta} = \mathbb{E}\left[D(0,\tau) \cdot \text{Payoff}(\tau) \cdot \frac{\partial \ln p(r|\theta)}{\partial \theta}\right]
+\end{equation}
+où $p(r|\theta)$ est la densité des chemins simulés.
+
+%==============================================================================
+\section{Extensions et Modèles Avancés}
+%==============================================================================
+
+\subsection{Hull-White 2 Facteurs}
+
+\begin{definition}[HW2F]
+Le modèle à deux facteurs introduit un second facteur $u(t)$ :
+\begin{align}
+dr(t) &= [\theta(t) + u(t) - ar(t)]dt + \sigma_1 dW_1(t) \\
+du(t) &= -bu(t)dt + \sigma_2 dW_2(t)
+\end{align}
+avec $\langle dW_1, dW_2 \rangle = \rho \, dt$.
+\end{definition}
+
+Ce modèle permet de capturer des corrélations imparfaites entre différentes maturités.
+
+\subsection{Modèles LMM (Libor Market Model)}
+
+Pour un pricing plus précis des autocalls sur CMS, on peut utiliser le Libor Market Model qui modélise directement les taux forward :
+\begin{equation}
+dF_i(t) = F_i(t) \cdot \sigma_i(t) \cdot dW_i(t) \quad \text{sous la mesure } T_{i+1}\text{-forward}
+\end{equation}
+
+\subsection{Smile de Volatilité}
+
+Le modèle HW1F génère une volatilité plate. Pour capturer le smile observé sur les swaptions, on peut :
+\begin{itemize}
+    \item Utiliser un modèle à volatilité locale $\sigma(t, r)$
+    \item Ajouter des sauts (modèles de type Hull-White avec sauts)
+    \item Utiliser des modèles à volatilité stochastique
+\end{itemize}
+
+%==============================================================================
+\section{Conclusion}
+%==============================================================================
+
+Ce document a présenté une analyse rigoureuse du pricing d'autocalls sur taux avec le modèle Hull-White 1 facteur. Les points clés sont :
+
+\begin{enumerate}
+    \item \textbf{Modèle HW1F} : Solution analytique de l'EDS, distribution gaussienne du taux court, formules explicites pour les zéro-coupons.
+    
+    \item \textbf{Calibration} : Ajustement exact à la courbe des taux via la fonction $\theta(t)$.
+    
+    \item \textbf{Simulation Monte Carlo} : Schéma exact pour le taux court, calcul du facteur d'actualisation stochastique, gestion des barrières de rappel.
+    
+    \item \textbf{Sensibilités} : Calcul des Greeks par bump-and-revalue ou méthodes avancées (pathwise, likelihood ratio).
+\end{enumerate}
+
+Les extensions naturelles incluent les modèles multi-facteurs (HW2F) pour capturer les corrélations entre maturités, et les modèles de marché (LMM) pour une modélisation plus directe des taux forward.
+
+%==============================================================================
+\appendix
+\section{Rappels sur le Calcul Stochastique}
+%==============================================================================
+
+\subsection{Formule d'Itô}
+
+\begin{theorem}[Formule d'Itô]
+Soit $X(t)$ un processus d'Itô : $dX = \mu \, dt + \sigma \, dW$. Pour $f \in C^{1,2}$:
+\begin{equation}
+df(t, X) = \frac{\partial f}{\partial t}dt + \frac{\partial f}{\partial x}dX + \frac{1}{2}\frac{\partial^2 f}{\partial x^2}(dX)^2
+\end{equation}
+où $(dX)^2 = \sigma^2 dt$.
+\end{theorem}
+
+\subsection{Isométrie d'Itô}
+
+\begin{theorem}[Isométrie d'Itô]
+Pour une fonction déterministe $f(t)$ avec $\int_0^T f(t)^2 dt < \infty$ :
+\begin{equation}
+\mathbb{E}\left[\left(\int_0^T f(t) dW(t)\right)^2\right] = \int_0^T f(t)^2 dt
+\end{equation}
+\end{theorem}
+
+\subsection{Théorème de Girsanov}
+
+\begin{theorem}[Girsanov]
+Soit $\gamma(t)$ un processus adapté avec $\mathbb{E}\left[\exp\left(\frac{1}{2}\int_0^T \gamma_s^2 ds\right)\right] < \infty$. Sous la mesure $\mathbb{Q}$ définie par :
+\begin{equation}
+\frac{d\mathbb{Q}}{d\mathbb{P}} = \exp\left(-\int_0^T \gamma_s dW_s - \frac{1}{2}\int_0^T \gamma_s^2 ds\right)
+\end{equation}
+le processus $W^{\mathbb{Q}}_t = W_t + \int_0^t \gamma_s ds$ est un $\mathbb{Q}$-mouvement brownien.
+\end{theorem}
+
+%==============================================================================
+\section{Formules Numériques Détaillées}
+%==============================================================================
+
+\subsection{Calcul de l'Intégrale de $\theta$}
+
+Pour la simulation, on a besoin de :
+\[
+\int_s^t \theta(u)e^{-a(t-u)}du = \alpha(t) - \alpha(s)e^{-a(t-s)}
+\]
+
+\subsection{Variance de l'Intégrale du Taux}
+
+\begin{align}
+\text{Var}\left[\int_0^T r(s)ds\right] &= \sigma^2 \int_0^T \int_0^T \min(s,u) \cdot e^{-a(s+u-2\min(s,u))} ds \, du \\
+&= \frac{\sigma^2}{a^2}\left[T - \frac{2}{a}(1-e^{-aT}) + \frac{1}{2a}(1-e^{-2aT})\right]
+\end{align}
+
+\subsection{Tables de Valeurs Typiques}
+
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+Paramètre & Plage typique & Interprétation \\
+\midrule
+$a$ & 0.01 - 0.10 & Half-life : $\ln(2)/a$ années \\
+$\sigma$ & 0.005 - 0.020 & Vol annualisée 50-200 bps \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Pour $a = 0.03$, la half-life est $\ln(2)/0.03 \approx 23$ ans, indiquant un retour à la moyenne très lent.
+
+%==============================================================================
+\section{Code Python Commenté}
+%==============================================================================
+
+Extrait des fonctions clés du pricer :
+
+\begin{lstlisting}[caption={Simulation exacte du taux court}]
+def simulate_rate(self, r0, times, n_paths, seed=None):
+    """
+    Simule r(t) par schema exact.
+    
+    r(t+dt) = r(t)*exp(-a*dt) + alpha(t+dt) - alpha(t)*exp(-a*dt)
+              + sigma * sqrt((1-exp(-2*a*dt))/(2*a)) * Z
+    """
+    rates = np.zeros((n_paths, len(times)))
+    rates[:, 0] = r0
+    
+    for i in range(1, len(times)):
+        dt = times[i] - times[i-1]
+        
+        # Facteurs deterministes
+        exp_adt = np.exp(-self.a * dt)
+        mean = rates[:, i-1] * exp_adt \
+             + self.alpha(times[i]) \
+             - self.alpha(times[i-1]) * exp_adt
+        
+        # Ecart-type conditionnel
+        std = self.sigma * np.sqrt((1 - np.exp(-2*self.a*dt)) 
+                                    / (2*self.a))
+        
+        # Simulation
+        Z = np.random.standard_normal(n_paths)
+        rates[:, i] = mean + std * Z
+    
+    return rates
+\end{lstlisting}
+
+\end{document}
